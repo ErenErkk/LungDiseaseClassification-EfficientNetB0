@@ -57,7 +57,8 @@ def setup_gpu() -> None:
 
 
 def build_model(cfg: ModelConfig, weights: str | None = "imagenet"):
-    """EfficientNetB0 + sınıflandırma başlığı. Eğitilmiş ağırlık yükleyeceksen weights=None ver
+    """EfficientNetB0 + sınıflandırma başlığı. Taban model dondurulmuş başlar (1. aşama);
+    ince ayar için set_finetune() çağır. Eğitilmiş ağırlık yükleyeceksen weights=None ver
     (ImageNet ağırlığını gereksiz yere indirmez)."""
     import tensorflow as tf
     from tensorflow.keras import layers, models
@@ -65,9 +66,7 @@ def build_model(cfg: ModelConfig, weights: str | None = "imagenet"):
     base = tf.keras.applications.EfficientNetB0(
         weights=weights, include_top=False, input_shape=(*IMG_SIZE, 3)
     )
-    base.trainable = True
-    for layer in base.layers[: -cfg.unfrozen_layers]:
-        layer.trainable = False
+    base.trainable = False
 
     reg = tf.keras.regularizers.l2(cfg.l2)
     return models.Sequential(
@@ -83,6 +82,26 @@ def build_model(cfg: ModelConfig, weights: str | None = "imagenet"):
             layers.Dense(len(cfg.class_names), activation="softmax"),
         ]
     )
+
+
+def set_finetune(model, unfrozen_layers: int) -> int:
+    """2. aşama: taban modelin son `unfrozen_layers` katmanını eğitime açar.
+    BatchNormalization katmanları donuk kalır (ince ayarda kararlılık için standart uygulama).
+    Değişiklikten sonra modeli yeniden compile etmek gerekir. Eğitilebilir katman sayısını döndürür."""
+    import tensorflow as tf
+
+    base = next(l for l in model.layers if isinstance(l, tf.keras.Model))
+    base.trainable = True
+    cut = len(base.layers) - unfrozen_layers
+    for i, layer in enumerate(base.layers):
+        layer.trainable = i >= cut and not isinstance(layer, tf.keras.layers.BatchNormalization)
+    return sum(1 for l in base.layers if l.trainable)
+
+
+def seed_everything(seed: int = 42) -> None:
+    import tensorflow as tf
+
+    tf.keras.utils.set_random_seed(seed)
 
 
 def load_trained(out_dir: Path = OUT_DIR):
@@ -120,6 +139,34 @@ def class_weight_dict(labels) -> dict[int, float]:
     classes = np.unique(labels)
     w = class_weight.compute_class_weight("balanced", classes=classes, y=labels)
     return {int(c): float(x) for c, x in zip(classes, w)}
+
+
+def check_dataset(data_dir: Path = DATA_DIR, min_per_class: int = 2) -> dict[str, dict[str, int]]:
+    """Klasör düzenini doğrular ve {bölüm: {sınıf: görüntü sayısı}} döndürür.
+    Sorun varsa eğitime başlamadan önce anlaşılır bir hata verir."""
+    exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+    counts: dict[str, dict[str, int]] = {}
+    for split in ("train", "val", "test"):
+        d = Path(data_dir) / split
+        if not d.is_dir():
+            if split == "test":
+                continue
+            found = sorted(p.name for p in Path(data_dir).iterdir()) if Path(data_dir).is_dir() else []
+            raise FileNotFoundError(f"{d} yok. {data_dir} içinde bulunanlar: {found}. Beklenen: train/ ve val/")
+        counts[split] = {
+            c.name: sum(1 for f in c.iterdir() if f.suffix.lower() in exts)
+            for c in sorted(d.iterdir()) if c.is_dir()
+        }
+        if not counts[split]:
+            raise ValueError(f"{d} içinde sınıf klasörü yok (ör. {d}/normal/*.jpg)")
+        empty = [c for c, n in counts[split].items() if n < min_per_class]
+        if empty:
+            raise ValueError(f"{d} içinde görüntüsü olmayan/az olan sınıflar: {empty}")
+    base = sorted(counts["train"])
+    for split, c in counts.items():
+        if sorted(c) != base:
+            raise ValueError(f"{split} ve train sınıfları farklı: {sorted(c)} <-> {base}")
+    return counts
 
 
 def eval_dir(data_dir: Path = DATA_DIR) -> Path:

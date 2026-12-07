@@ -93,3 +93,36 @@ def test_split_rejects_bad_fraction(tmp_path):
     _make_val(tmp_path)
     with pytest.raises(ValueError):
         split_test.plan_split(tmp_path / "val", tmp_path / "test", 1.0)
+
+
+# ---- check_dataset ----
+def _mk(tmp, split, cls, n):
+    d = tmp / split / cls
+    d.mkdir(parents=True, exist_ok=True)
+    for i in range(n):
+        (d / f"{i}.png").write_bytes(b"x")
+
+
+def test_check_dataset_ok_and_counts(tmp_path):
+    for s in ("train", "val"):
+        for c in ("a", "b"):
+            _mk(tmp_path, s, c, 3)
+    counts = common.check_dataset(tmp_path)
+    assert counts["train"] == {"a": 3, "b": 3} and "test" not in counts
+
+
+def test_check_dataset_missing_val_names_what_exists(tmp_path):
+    _mk(tmp_path, "train", "a", 3)
+    with pytest.raises(FileNotFoundError, match="val"):
+        common.check_dataset(tmp_path)
+
+
+def test_check_dataset_class_mismatch_and_empty_class(tmp_path):
+    _mk(tmp_path, "train", "a", 3); _mk(tmp_path, "val", "b", 3)
+    with pytest.raises(ValueError, match="farklı"):
+        common.check_dataset(tmp_path)
+    _mk(tmp_path, "val", "a", 0)
+    (tmp_path / "val" / "b").rename(tmp_path / "val" / "b2")
+    _mk(tmp_path, "train", "b2", 3)
+    with pytest.raises(ValueError, match="az olan"):
+        common.check_dataset(tmp_path)

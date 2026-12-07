@@ -3,6 +3,7 @@ Eğitilmiş modeli yükleyip test (yoksa val) setinde metrikleri hesaplar, grafi
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import matplotlib
@@ -14,11 +15,15 @@ import numpy as np
 import common
 
 
-def plot_history(hist: dict, out_dir: Path) -> None:
+def plot_history(hist: dict, out_dir: Path, boundary: int | None = None) -> None:
+    """boundary: 1. aşamanın kaç epoch sürdüğü (grafikte dikey çizgiyle gösterilir)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
     fig, axes = plt.subplots(1, 2, figsize=(12, 4))
     for ax, key, title in zip(axes, ("accuracy", "loss"), ("Doğruluk", "Kayıp")):
         ax.plot(hist[key], label="Eğitim")
         ax.plot(hist[f"val_{key}"], label="Doğrulama")
+        if boundary:
+            ax.axvline(boundary - 0.5, color="gray", linestyle="--", label="ince ayar başlangıcı")
         ax.set(title=title, xlabel="Epoch")
         ax.legend()
     fig.tight_layout()
@@ -45,17 +50,25 @@ def run(model, class_names: list[str], gen, out_dir: Path, max_wrong_per_pair: i
     print("\n--- Metrikler ---")
     for k, v in metrics.items():
         print(f"{k:10s}: {v:.4f}")
-    report = classification_report(y_true, y_pred, target_names=class_names, zero_division=0)
+    report = classification_report(y_true, y_pred, labels=list(range(len(class_names))),
+                                   target_names=class_names, zero_division=0)
     print("\n--- Sınıf raporu ---\n" + report)
+    (out_dir / "metrics.json").write_text(
+        json.dumps({k: float(v) for k, v in metrics.items()}, indent=2), encoding="utf-8")
     (out_dir / "report.txt").write_text(
         "\n".join(f"{k}: {v:.4f}" for k, v in metrics.items()) + "\n\n" + report, encoding="utf-8"
     )
 
-    fig = plt.figure(figsize=(8, 6))
-    sns.heatmap(confusion_matrix(y_true, y_pred), annot=True, fmt="d", cmap="Blues",
-                xticklabels=class_names, yticklabels=class_names)
-    plt.title("Karışıklık matrisi"); plt.xlabel("Tahmin"); plt.ylabel("Gerçek")
-    fig.tight_layout(); fig.savefig(out_dir / "confusion_matrix.png", dpi=120); plt.close(fig)
+    cm = confusion_matrix(y_true, y_pred, labels=list(range(len(class_names))))
+    row_sums = cm.sum(axis=1, keepdims=True)
+    cm_norm = np.divide(cm, row_sums, out=np.zeros(cm.shape, dtype=float), where=row_sums > 0)
+    for data, fmt, name, title in ((cm, "d", "confusion_matrix.png", "Karışıklık matrisi (adet)"),
+                                   (cm_norm, ".2f", "confusion_matrix_normalized.png",
+                                    "Karışıklık matrisi (satır oranı = sınıf başına duyarlılık)")):
+        fig = plt.figure(figsize=(8, 6))
+        sns.heatmap(data, annot=True, fmt=fmt, cmap="Blues", xticklabels=class_names, yticklabels=class_names)
+        plt.title(title); plt.xlabel("Tahmin"); plt.ylabel("Gerçek")
+        fig.tight_layout(); fig.savefig(out_dir / name, dpi=120); plt.close(fig)
 
     for t, tn in enumerate(class_names):
         for p, pn in enumerate(class_names):
@@ -78,6 +91,7 @@ def main() -> None:
     ap.add_argument("--data", type=Path, default=common.DATA_DIR)
     ap.add_argument("--out", type=Path, default=common.OUT_DIR)
     args = ap.parse_args()
+    common.check_dataset(args.data)
     common.setup_gpu()
     model, cfg = common.load_trained(args.out)
     gen = common.eval_generator(common.eval_dir(args.data))

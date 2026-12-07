@@ -4,57 +4,58 @@ Göğüs görüntülerini 5 sınıfa ayıran bir transfer öğrenme projesi: `ba
 
 > **Uyarı:** Bu bir eğitim projesidir. Tıbbi tanı koymaz, doktor değerlendirmesinin yerini tutmaz.
 
-## Kurulum
+## En kolay yol: Google Colab
+
+1. Veri setini zip yapıp Drive'a yükle (`train/` ve `val/` klasörleri içinde, her birinin altında sınıf klasörleri).
+2. `Lung_Colab.ipynb` dosyasını Colab'da aç, **Çalışma zamanı → T4 GPU** seç.
+3. "Ayarlar" hücresinde `DATA_SRC` yolunu düzelt, **Tümünü çalıştır**.
+
+Defter sırasıyla: GPU kontrolü → kodu indirme ve testler → veri seti hazırlama/doğrulama → sızıntı denetimi → ayrı test seti → iki aşamalı eğitim → rapor ve grafikler → Grad-CAM yapar. Çıktılar Drive'daki `OUT_DIR` klasörüne yazılır; oturum kopsa bile ağırlıklar kalır (`RESUME = True` ile devam edilir).
+
+## Kendi bilgisayarında
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-Tkinter arayüzü için Python'un Tk desteği gerekir (macOS'ta python.org kurulumunda hazır gelir).
-
-## Veri seti düzeni
+Veri seti düzeni:
 
 ```
 veri_seti/
   train/<sınıf adı>/*.jpg
   val/<sınıf adı>/*.jpg
-  test/<sınıf adı>/*.jpg     (isteğe bağlı, aşağıya bak)
+  test/<sınıf adı>/*.jpg     (isteğe bağlı, split_test.py oluşturur)
 ```
-
-`train` ve `val` içinde sınıf klasörleri aynı adlarda olmalı. Veri seti repoya eklenmez (`.gitignore`).
-
-## Kullanım
 
 | Adım | Komut |
 |---|---|
-| (İsteğe bağlı) Ayrı test seti oluştur | `python split_test.py` önizler, `python split_test.py --apply` val'in yarısını test'e taşır |
-| Eğit | `python train.py` |
+| Veri sızıntısı denetimi | `python check_leakage.py` (rapor: `outputs/leakage_report.csv`; `--quarantine` şüpheli val/test dosyalarını taşır, silmez) |
+| Ayrı test seti oluştur | `python split_test.py` önizler, `--apply` val'in yarısını test'e **taşır** |
+| Eğit (iki aşamalı) | `python train.py` (kısa deneme: `--epochs1 2 --epochs2 3`) |
 | Yeniden değerlendir | `python evaluate.py` |
-| Tek/çoklu resim tahmini | `python predict.py resim.jpg` |
-| Arayüz | `python app.py` |
+| Isı haritası (Grad-CAM) | `python gradcam.py --data veri_seti` veya `python gradcam.py resim.jpg` |
+| Tahmin | `python predict.py resim.jpg` |
+| Arayüz | `python app.py` (resim seç, isteğe bağlı ısı haritası) |
+| Testler | `pytest` |
 
-Eğitim `outputs/` klasörüne şunları yazar: `lung_model.weights.h5` (ağırlıklar), `lung_model_meta.json` (sınıf adları ve model yapısı), `report.txt`, `confusion_matrix.png`, `training_curves.png`, `wrong_*.png`.
-GPU yoksa eğitim çok yavaştır; Google Colab (GPU) önerilir. `--epochs 3` ile kısa deneme yapılabilir.
+GPU yoksa eğitim çok yavaştır.
 
-## Eski sürümden farklar
+## Nasıl çalışıyor
 
-- Eğitim ve arayüz artık **aynı model tanımını** (`common.py`) kullanıyor. Eskiden arayüzdeki katman boyutları eğitimdekinden farklıydı ve ağırlık yüklenemiyordu.
-- Model yapısı ve sınıf adları eğitim sırasında `lung_model_meta.json`'a yazılır, arayüz bunu okur; elle sınıf listesi tutulmaz.
-- Görüntü ön işleme her yerde aynı: RGB, 224×224 bilinear, 0-255 (EfficientNetB0 normalleştirmeyi kendi içinde yapar). Eskiden eğitim, tek-resim tahmini ve arayüz farklı yöntemler kullanıyordu.
-- Ağırlık dosyası `.weights.h5` uzantılı (Keras 3 bunu şart koşar).
-- Ayrı test seti desteği. Test seti yoksa metrikler val üzerinde hesaplanır ve program bunu uyarıyla belirtir: en iyi epoch val'e göre seçildiği için sonuçlar iyimser olur.
-- Grafikler pencere açmak yerine dosyaya kaydedilir (Colab ve sunucuda da çalışır).
+- **İki aşamalı eğitim:** 1. aşamada taban model dondurulur, yalnızca başlık eğitilir (Adam, 1e-3). 2. aşamada tabanın son 20 katmanı (BatchNorm hariç) açılıp düşük öğrenme oranıyla (5e-5) ince ayar yapılır. En iyi doğrulama doğruluğuna sahip ağırlık kaydedilir.
+- **Tek model tanımı:** `common.py`. Eğitim, değerlendirme, tahmin ve arayüz aynı yapıyı kullanır; sınıf adları ve yapı `outputs/lung_model_meta.json` ile eğitimden arayüze taşınır.
+- **Tek ön işleme:** RGB, 224×224 bilinear, 0-255 (EfficientNetB0 normalleştirmeyi kendi içinde yapar).
+- **Dürüst değerlendirme:** `test/` varsa metrikler orada hesaplanır. Yoksa val'de hesaplanır ve program bunu uyarıyla söyler (en iyi epoch val'e göre seçildiği için sonuç iyimser olur).
+- **Çıktılar** (`outputs/`): `lung_model.weights.h5`, `lung_model_meta.json`, `report.txt`, `metrics.json`, `training_curves.png`, `confusion_matrix.png`, `confusion_matrix_normalized.png`, `wrong_*.png`, `gradcam/`.
 
-## Testler
+## Neler test edildi, neler edilmedi
 
-```bash
-pytest
-```
-
-Testler TensorFlow gerektirmeyen kısımları (görüntü ön işleme, meta dosyası, tahmin sıralaması, sınıf ağırlıkları, test seti bölme) kapsar. Eğitim ve model kurulumu gerçek veriyle çalıştırılarak denenmelidir.
+`pytest` TensorFlow gerektirmeyen mantığı kapsar: görüntü ön işleme, meta dosyası, tahmin sıralaması, sınıf ağırlıkları, veri seti doğrulama, test seti bölme, sızıntı denetimi, Colab veri hazırlama, ısı haritası bindirme ve `train.py`'nin akışı (sahte modelle).
+**Gerçek model eğitimi, Grad-CAM hesabı ve arayüz bu repoda otomatik test edilmedi**; ilk gerçek çalıştırma sırasında hata çıkarsa bildir. `python train.py --epochs1 1 --epochs2 1` ile kısa deneme yap.
 
 ## Bilinen sınırlar
 
-- Aynı hastaya ait görüntüler hem `train` hem `val` içinde olabilir; bu tür sızıntı kontrol edilmedi.
+- `check_leakage.py` birebir ve çok benzer kopyaları yakalar; **aynı hastaya ait farklı görüntüleri** yakalayamaz. Veri seti hasta bilgisi veriyorsa bölmeyi hastaya göre yap.
+- Isı haritası açıklama aracıdır; model akciğere mi yoksa yazı/işarete mi bakıyor görmek için kullan, doğruluk kanıtı değildir.
 - Veri seti kaynağı ve lisansı burada belirtilmemiştir; yayımlarken ekle.
