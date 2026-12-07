@@ -32,6 +32,7 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--unfrozen", type=int, default=20, help="ince ayarda açılacak taban katman sayısı")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--slow-generator", action="store_true", help="hızlı RAM hattı yerine eski ImageDataGenerator")
     ap.add_argument("--resume", action="store_true", help="kayıtlı en iyi ağırlıktan 2. aşamaya devam et")
     args = ap.parse_args()
 
@@ -45,25 +46,37 @@ def main() -> None:
     common.seed_everything(args.seed)
     args.out.mkdir(parents=True, exist_ok=True)
 
-    gen_args = dict(target_size=common.IMG_SIZE, class_mode="categorical", interpolation="bilinear")
-    train_gen = ImageDataGenerator(
-        rotation_range=15, width_shift_range=0.1, height_shift_range=0.1, shear_range=0.1,
-        zoom_range=0.1, horizontal_flip=True, brightness_range=[0.85, 1.15],
-        channel_shift_range=0.3, fill_mode="nearest",
-    ).flow_from_directory(str(args.data / "train"), batch_size=args.batch, shuffle=True, seed=args.seed, **gen_args)
-    val_gen = ImageDataGenerator().flow_from_directory(
-        str(args.data / "val"), batch_size=args.batch, shuffle=False, **gen_args
-    )
-    if train_gen.class_indices != val_gen.class_indices:
-        raise SystemExit("train ve val klasörlerindeki sınıf adları aynı olmalı.")
-
-    class_names = [n for n, _ in sorted(train_gen.class_indices.items(), key=lambda kv: kv[1])]
+    fast = not args.slow_generator
+    if fast:
+        import data_fast
+        print("Görüntüler RAM'e okunuyor (bir kez)...")
+        X_tr, y_tr, class_names = data_fast.load_cached(args.data / "train", Path("/tmp/lung_cache"))
+        X_va, y_va, names_va = data_fast.load_cached(args.data / "val", Path("/tmp/lung_cache"), class_names)
+        if class_names != names_va:
+            raise SystemExit("train ve val klasörlerindeki sınıf adları aynı olmalı.")
+        print(f"train {X_tr.shape}, val {X_va.shape}")
+        train_data, val_data = data_fast.make_datasets(X_tr, y_tr, X_va, y_va, len(class_names), args.batch, args.seed)
+        train_labels = y_tr
+    else:
+        gen_args = dict(target_size=common.IMG_SIZE, class_mode="categorical", interpolation="bilinear")
+        train_data = ImageDataGenerator(
+            rotation_range=15, width_shift_range=0.1, height_shift_range=0.1, shear_range=0.1,
+            zoom_range=0.1, horizontal_flip=True, brightness_range=[0.85, 1.15],
+            channel_shift_range=0.3, fill_mode="nearest",
+        ).flow_from_directory(str(args.data / "train"), batch_size=args.batch, shuffle=True, seed=args.seed, **gen_args)
+        val_data = ImageDataGenerator().flow_from_directory(
+            str(args.data / "val"), batch_size=args.batch, shuffle=False, **gen_args
+        )
+        if train_data.class_indices != val_data.class_indices:
+            raise SystemExit("train ve val klasörlerindeki sınıf adları aynı olmalı.")
+        class_names = [n for n, _ in sorted(train_data.class_indices.items(), key=lambda kv: kv[1])]
+        train_labels = train_data.classes
     cfg = common.ModelConfig(class_names=class_names, unfrozen_layers=args.unfrozen)
     common.save_meta(cfg, args.out)  # arayüz ve tahmin bu dosyadan modeli aynen kurar
 
     model = common.build_model(cfg)
     weights_path = args.out / common.WEIGHTS_NAME
-    class_weights = common.class_weight_dict(train_gen.classes)
+    class_weights = common.class_weight_dict(train_labels)
 
     def compile_(lr: float) -> None:
         model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=lr),
@@ -76,7 +89,7 @@ def main() -> None:
             **({"initial_value_threshold": best_so_far} if best_so_far is not None else {}),
         )
         return model.fit(
-            train_gen, epochs=epochs, validation_data=val_gen, class_weight=class_weights,
+            train_data, epochs=epochs, validation_data=val_data, class_weight=class_weights,
             callbacks=[
                 ckpt,
                 tf.keras.callbacks.EarlyStopping(monitor="val_accuracy", mode="max",
@@ -91,7 +104,7 @@ def main() -> None:
         print(f"--resume: {weights_path} yüklendi, 1. aşama atlanıyor.")
         model.load_weights(str(weights_path))
         compile_(args.lr2)  # evaluate için compile gerekir
-        best = float(model.evaluate(val_gen, verbose=0)[1])
+        best = float(model.evaluate(val_data, verbose=0)[1])
         print(f"Yüklenen ağırlığın val doğruluğu: {best:.4f}")
     else:
         print("\n=== 1. aşama: yalnızca sınıflandırma başlığı ===")

@@ -141,3 +141,20 @@ def test_regroup_keeps_similar_images_together(tmp_path):
         for f in (tmp_path / split / "A").glob("*.png") if (tmp_path / split / "A").exists() else []:
             where.setdefault(f.stem.split("_")[1], set()).add(split)
     assert where and all(len(s) == 1 for s in where.values())
+
+
+def test_data_fast_loads_arrays_and_cache(tmp_path):
+    import numpy as np
+    from PIL import Image
+    import data_fast
+    for cls, n in (("B", 3), ("A", 2)):
+        d = tmp_path / "train" / cls
+        d.mkdir(parents=True)
+        for i in range(n):
+            Image.fromarray((np.random.rand(40, 50) * 255).astype("uint8")).save(d / f"{i}.png")
+    X, y, names, paths = data_fast.load_dir_arrays(tmp_path / "train")
+    assert names == ["A", "B"] and X.shape == (5, 224, 224, 3) and X.dtype == np.uint8
+    assert list(y) == [0, 0, 1, 1, 1] and len(paths) == 5
+    X2, y2, names2 = data_fast.load_cached(tmp_path / "train", tmp_path / "cache")
+    X3, y3, names3 = data_fast.load_cached(tmp_path / "train", tmp_path / "cache")
+    assert (X2 == X3).all() and names3 == ["A", "B"] and (y3 == y).all()
