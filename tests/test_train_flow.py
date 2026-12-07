@@ -64,6 +64,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(common, "build_model", lambda cfg, weights="imagenet": model)
     monkeypatch.setattr(common, "set_finetune", lambda m, n: 7)
     monkeypatch.setattr(common, "eval_generator", lambda d, b=32: FakeGen())
+    import data_fast
+    monkeypatch.setattr(data_fast, "load_cached",
+                        lambda d, cache, names=None: (np.zeros((4, 2, 2, 3), np.uint8), np.array([0, 0, 0, 1]), ["a", "b"]))
+    monkeypatch.setattr(data_fast, "make_datasets", lambda *a, **k: ("train_ds", "val_ds"))
     ev = types.ModuleType("evaluate")
     ev.calls = []
     ev.plot_history = lambda hist, out, boundary=None: ev.calls.append(("plot", hist, boundary))
@@ -107,3 +111,10 @@ def test_bad_dataset_fails_before_tensorflow_work(env, monkeypatch, tmp_path):
     with pytest.raises(FileNotFoundError, match="val"):
         train.main()
     assert model.fit_kwargs == []
+
+
+def test_slow_generator_flag_uses_image_data_generator(env, monkeypatch):
+    train, model, ev, data, out = env
+    monkeypatch.setattr(sys, "argv", ["train.py", "--data", str(data), "--out", str(out), "--slow-generator"])
+    train.main()
+    assert ev.calls[1] == ("run", ["a", "b"]) and len(model.fit_kwargs) == 2
