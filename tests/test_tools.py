@@ -103,3 +103,41 @@ def test_overlay_heatmap_shape_dtype_and_effect():
 def test_merge_history_concatenates_phases():
     m = train.merge_history({"accuracy": [0.1, 0.2]}, {"accuracy": [0.3], "loss": [1.0]})
     assert m == {"accuracy": [0.1, 0.2, 0.3], "loss": [1.0]}
+
+
+def test_top_up_val_moves_from_train_when_val_small(tmp_path):
+    import split_test
+    for cls in ("A", "B"):
+        (tmp_path / "train" / cls).mkdir(parents=True)
+        (tmp_path / "val" / cls).mkdir(parents=True)
+        for i in range(50):
+            (tmp_path / "train" / cls / f"{i}.png").write_bytes(b"x")
+        (tmp_path / "val" / cls / "v.png").write_bytes(b"x")
+    moved = split_test.top_up_val(tmp_path, min_val=10, fraction=0.2)
+    assert moved == 20
+    assert split_test.count_images(tmp_path / "val") == 22
+    assert split_test.top_up_val(tmp_path, min_val=10) == 0
+
+
+def test_regroup_keeps_similar_images_together(tmp_path):
+    import numpy as np
+    from PIL import Image
+    import regroup
+    rng = np.random.default_rng(0)
+    base = []
+    for k in range(12):
+        a = rng.integers(0, 255, (64, 64)).astype("uint8")
+        a = np.kron(a[::8, ::8], np.ones((8, 8), dtype="uint8"))  # blokluk -> kararlı hash
+        base.append(a)
+    # her görüntünün bir kopyası train'de, biri test'te (sızıntı)
+    for i, a in enumerate(base):
+        for split in ("train", "test"):
+            d = tmp_path / split / "A"
+            d.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(a).save(d / f"{split}_{i}.png")
+    regroup.regroup(tmp_path, apply=True)
+    where = {}
+    for split in ("train", "val", "test"):
+        for f in (tmp_path / split / "A").glob("*.png") if (tmp_path / split / "A").exists() else []:
+            where.setdefault(f.stem.split("_")[1], set()).add(split)
+    assert where and all(len(s) == 1 for s in where.values())
