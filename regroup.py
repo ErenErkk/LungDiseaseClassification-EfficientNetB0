@@ -62,6 +62,10 @@ def assign(groups: list[list[Path]], fractions=(0.7, 0.15, 0.15), seed: int = 42
 
 
 def regroup(data: Path, fractions=(0.7, 0.15, 0.15), threshold: int = 3, seed: int = 42, apply: bool = False):
+    marker = data / ".regrouped"
+    if apply and marker.exists():
+        print("Bu veri seti zaten yeniden bölünmüş (.regrouped), atlandı.")
+        return {}
     classes = sorted({c.name for s in SPLITS if (data / s).exists() for c in (data / s).iterdir() if c.is_dir()})
     summary = {}
     for cls in classes:
@@ -80,6 +84,8 @@ def regroup(data: Path, fractions=(0.7, 0.15, 0.15), threshold: int = 3, seed: i
                 if dst.exists():
                     dst = dst.with_name(f"{f.parent.parent.name}_{f.name}")
                 shutil.move(str(f), str(dst))
+    if apply:
+        marker.write_text("ok")
     return summary
 
 
