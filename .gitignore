@@ -1,0 +1,7 @@
+veri_seti/
+outputs/
+*.h5
+*.keras
+__pycache__/
+.pytest_cache/
+.DS_Store
