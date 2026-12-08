@@ -1,61 +1,62 @@
 # Akciğer Hastalığı Sınıflandırma (EfficientNetB0)
 
-Göğüs görüntülerini 5 sınıfa ayıran bir transfer öğrenme projesi: `bacterial`, `corona virus`, `normal`, `tuberculosis`, `viral`.
+Göğüs röntgenini 4 sınıfa ayıran transfer öğrenme projesi: `COVID19`, `NORMAL`, `PNEUMONIA`, `TURBERCULOSIS` (sınıf adı veri setindeki yazımdır).
 
 > **Uyarı:** Bu bir eğitim projesidir. Tıbbi tanı koymaz, doktor değerlendirmesinin yerini tutmaz.
 
+## Son sonuç (Colab, T4, 5+12 epoch)
+
+Sızıntısı azaltılmış ayrı test setinde (1069 görüntü): doğruluk **%93.6**, F1 **0.936**, MCC 0.89. Test ile train arasında hâlâ yaklaşık %9 "benzer" görüntü kaldığı için gerçek başarı bundan biraz düşük olabilir. Model ve rapor dosyaları Google Drive'da `lung_outputs/` klasöründedir.
+
+## Klasör düzeni
+
+| Yol | Ne işe yarar |
+|---|---|
+| `Lung_Colab.ipynb` | Colab'da tek tıkla çalışan defter (indir → böl → eğit → rapor → Grad-CAM) |
+| `train.py` | İki aşamalı eğitim (hızlı RAM veri hattı `data_fast.py` ile) |
+| `common.py` | Model tanımı, ön işleme, ortak yardımcılar (her şey buradan beslenir) |
+| `data_fast.py` | Görüntüleri bir kez RAM'e okur, artırmayı GPU'da yapar |
+| `regroup.py` | Benzer görüntüleri gruplayıp train/val/test'i yeniden böler (sızıntıyı önler) |
+| `check_leakage.py` | Bölmeler arasındaki kopya/benzer görüntüleri raporlar |
+| `evaluate.py`, `gradcam.py` | Metrikler/grafikler ve ısı haritası |
+| `predict.py`, `app.py` | Tek resim tahmini ve Tkinter arayüzü |
+| `colab_utils.py` | Colab'da veri hazırlama yardımcıları |
+| `split_test.py` | İsteğe bağlı eski bölme aracı (artık `regroup.py` kullanılıyor) |
+| `tests/` | `pytest` testleri |
+| `outputs/` | Eğitilmiş model ve raporlar (git'e girmez; Drive'dan buraya konur) |
+| `_kullanilmayan/` | Artık kullanılmayan eski dosyalar (silinmedi, sadece ayrıldı) |
+
 ## En kolay yol: Google Colab
 
-1. Veri setini zip yapıp Drive'a yükle (`train/` ve `val/` klasörleri içinde, her birinin altında sınıf klasörleri).
-2. `Lung_Colab.ipynb` dosyasını Colab'da aç, **Çalışma zamanı → T4 GPU** seç.
-3. "Ayarlar" hücresinde `DATA_SRC` yolunu düzelt, **Tümünü çalıştır**.
+1. Kaggle'dan API token oluştur; Colab'da 🔑 Gizli Anahtarlar'a `KAGGLE_API_TOKEN` adıyla ekle ("Notebook erişimi" açık).
+2. `Lung_Colab.ipynb` dosyasını Colab'da aç, **Çalışma zamanı → T4 GPU** seç, **Tümünü çalıştır**.
+3. Çıktılar Drive'daki `lung_outputs/` klasörüne yazılır.
 
-Defter sırasıyla: GPU kontrolü → kodu indirme ve testler → veri seti hazırlama/doğrulama → sızıntı denetimi → ayrı test seti → iki aşamalı eğitim → rapor ve grafikler → Grad-CAM yapar. Çıktılar Drive'daki `OUT_DIR` klasörüne yazılır; oturum kopsa bile ağırlıklar kalır (`RESUME = True` ile devam edilir).
+Hızlı deneme için "Ayarlar" hücresinde `EPOCHS1, EPOCHS2 = 1, 1` yap. Veri seti: `jtiptj/chest-xray-pneumoniacovid19tuberculosis` (Kaggle). Bu sette train/test arasında çok sayıda yakın kopya vardı; `regroup.py` bunu gidermek için bölmeyi yeniden yapar.
 
-## Kendi bilgisayarında
+## Modeli kendi bilgisayarında kullanmak
+
+Drive'daki `lung_outputs/` içinden `lung_model.weights.h5` ve `lung_model_meta.json` dosyalarını proje içindeki `outputs/` klasörüne koy:
 
 ```bash
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+python app.py                 # arayüz
+python predict.py resim.jpg   # komut satırı
 ```
 
-Veri seti düzeni:
-
-```
-veri_seti/
-  train/<sınıf adı>/*.jpg
-  val/<sınıf adı>/*.jpg
-  test/<sınıf adı>/*.jpg     (isteğe bağlı, split_test.py oluşturur)
-```
-
-| Adım | Komut |
-|---|---|
-| Veri sızıntısı denetimi | `python check_leakage.py` (rapor: `outputs/leakage_report.csv`; `--quarantine` şüpheli val/test dosyalarını taşır, silmez) |
-| Ayrı test seti oluştur | `python split_test.py` önizler, `--apply` val'in yarısını test'e **taşır** |
-| Eğit (iki aşamalı) | `python train.py` (kısa deneme: `--epochs1 2 --epochs2 3`) |
-| Yeniden değerlendir | `python evaluate.py` |
-| Isı haritası (Grad-CAM) | `python gradcam.py --data veri_seti` veya `python gradcam.py resim.jpg` |
-| Tahmin | `python predict.py resim.jpg` |
-| Arayüz | `python app.py` (resim seç, isteğe bağlı ısı haritası) |
-| Testler | `pytest` |
-
-GPU yoksa eğitim çok yavaştır.
+Eğitim için GPU gerekir; bilgisayarda eğitmek yavaştır, Colab önerilir.
 
 ## Nasıl çalışıyor
 
-- **İki aşamalı eğitim:** 1. aşamada taban model dondurulur, yalnızca başlık eğitilir (Adam, 1e-3). 2. aşamada tabanın son 20 katmanı (BatchNorm hariç) açılıp düşük öğrenme oranıyla (5e-5) ince ayar yapılır. En iyi doğrulama doğruluğuna sahip ağırlık kaydedilir.
-- **Tek model tanımı:** `common.py`. Eğitim, değerlendirme, tahmin ve arayüz aynı yapıyı kullanır; sınıf adları ve yapı `outputs/lung_model_meta.json` ile eğitimden arayüze taşınır.
+- **İki aşamalı eğitim:** önce taban dondurulur (Adam 1e-3), sonra son 20 katman (BatchNorm hariç) 5e-5 ile ince ayarlanır. En iyi val doğruluğuna sahip ağırlık kaydedilir.
+- **Tek model tanımı:** eğitim, değerlendirme, tahmin ve arayüz `common.py`'deki aynı yapıyı kullanır; sınıf adları `lung_model_meta.json` ile taşınır.
 - **Tek ön işleme:** RGB, 224×224 bilinear, 0-255 (EfficientNetB0 normalleştirmeyi kendi içinde yapar).
-- **Dürüst değerlendirme:** `test/` varsa metrikler orada hesaplanır. Yoksa val'de hesaplanır ve program bunu uyarıyla söyler (en iyi epoch val'e göre seçildiği için sonuç iyimser olur).
-- **Çıktılar** (`outputs/`): `lung_model.weights.h5`, `lung_model_meta.json`, `report.txt`, `metrics.json`, `training_curves.png`, `confusion_matrix.png`, `confusion_matrix_normalized.png`, `wrong_*.png`, `gradcam/`.
-
-## Neler test edildi, neler edilmedi
-
-`pytest` TensorFlow gerektirmeyen mantığı kapsar: görüntü ön işleme, meta dosyası, tahmin sıralaması, sınıf ağırlıkları, veri seti doğrulama, test seti bölme, sızıntı denetimi, Colab veri hazırlama, ısı haritası bindirme ve `train.py`'nin akışı (sahte modelle).
-**Gerçek model eğitimi, Grad-CAM hesabı ve arayüz bu repoda otomatik test edilmedi**; ilk gerçek çalıştırma sırasında hata çıkarsa bildir. `python train.py --epochs1 1 --epochs2 1` ile kısa deneme yap.
+- **Dürüst değerlendirme:** metrikler ayrı `test/` setinde hesaplanır.
 
 ## Bilinen sınırlar
 
-- `check_leakage.py` birebir ve çok benzer kopyaları yakalar; **aynı hastaya ait farklı görüntüleri** yakalayamaz. Veri seti hasta bilgisi veriyorsa bölmeyi hastaya göre yap.
-- Isı haritası açıklama aracıdır; model akciğere mi yoksa yazı/işarete mi bakıyor görmek için kullan, doğruluk kanıtı değildir.
-- Veri seti kaynağı ve lisansı burada belirtilmemiştir; yayımlarken ekle.
+- Benzerlik denetimi birebir ve çok benzer kopyaları yakalar; **aynı hastaya ait farklı görüntüleri** yakalayamaz.
+- Isı haritası açıklama aracıdır, doğruluk kanıtı değildir.
+- Veri seti kaynağının lisansı burada belirtilmemiştir; yayımlarken kontrol et.
+- Testler TensorFlow gerektirmeyen mantığı kapsar; gerçek eğitim Colab'da denendi.
